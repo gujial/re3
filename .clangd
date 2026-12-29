@@ -1,2 +1,12 @@
 CompileFlags:
   CompilationDatabase: build-clangd
+
+---
+If:
+  PathMatch: src/.*\.h
+  PathExclude:
+    - src/core/common\.h
+    - src/fakerw/rwcore\.h
+    - src/extras/shaders/.*
+CompileFlags:
+  Add: [-include, common.h]
