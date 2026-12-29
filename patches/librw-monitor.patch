@@ -1,0 +1,18 @@
+--- a/src/gl/gl3device.cpp
++++ b/src/gl/gl3device.cpp
+@@ -1857 +1857,5 @@
+-	glGlobals.monitor = glfwGetMonitors(&glGlobals.numMonitors)[0];
++	GLFWmonitor **monitors = glfwGetMonitors(&glGlobals.numMonitors);
++	if(!monitors || !glGlobals.numMonitors)
++		return 0;
++	glGlobals.currentMonitor = 0;
++	glGlobals.monitor = monitors[0];
+@@ -2313 +2317 @@
+-		if(n >= glGlobals.numMonitors)
++		if(n < 0 || n >= glGlobals.numMonitors)
+@@ -2314,0 +2319,2 @@
++		if(glGlobals.monitor != monitors[n])
++			makeVideoModeList(monitors[n]);
+@@ -2321 +2327 @@
+-		if(n >= glGlobals.numMonitors)
++		if(n < 0 || n >= glGlobals.numMonitors)

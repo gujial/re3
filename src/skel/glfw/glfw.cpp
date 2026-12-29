@@ -66,7 +66,6 @@ long _dwOperatingSystemVersion;
 #include <GLFW/glfw3native.h>
 #endif
 
-#define MAX_SUBSYSTEMS		(16)
 
 rw::EngineOpenParams openParams;
 
@@ -76,8 +75,6 @@ static RwBool		  WindowFocused = TRUE;
 
 static RwBool		  RwInitialised = FALSE;
 
-static RwSubSystemInfo GsubSysInfo[MAX_SUBSYSTEMS];
-static RwInt32		GnumSubSystems = 0;
 static RwInt32		GcurSel = 0, GcurSelVM = 0;
 
 static RwBool useDefault;
@@ -674,7 +671,11 @@ void _psSelectScreenVM(RwInt32 videoMode)
 	
 	FrontEndMenuManager.UnloadTextures();
 	
-	if (!_psSetVideoMode(RwEngineGetCurrentSubSystem(), videoMode))
+	RwInt32 subsystem = RwEngineGetCurrentSubSystem();
+#ifdef IMPROVED_VIDEOMODE
+	subsystem = FrontEndMenuManager.m_nPrefsSubsystem;
+#endif
+	if (!_psSetVideoMode(subsystem, videoMode))
 	{
 		RsGlobal.quit = TRUE;
 
@@ -744,33 +745,20 @@ RwBool
 psSelectDevice()
 {
 	RwVideoMode			vm;
-	RwInt32				subSysNum;
-	RwInt32				AutoRenderer = 0;
 	
 
 	RwBool modeFound = FALSE;
 	
 	if ( !useDefault )
 	{
-		GnumSubSystems = RwEngineGetNumSubSystems();
-		if ( !GnumSubSystems )
-		{
-			 return FALSE;
-		}
-		
-		/* Just to be sure ... */
-		GnumSubSystems = (GnumSubSystems > MAX_SUBSYSTEMS) ? MAX_SUBSYSTEMS : GnumSubSystems;
-		
-		/* Get the names of all the sub systems */
-		for (subSysNum = 0; subSysNum < GnumSubSystems; subSysNum++)
-		{
-			RwEngineGetSubSystemInfo(&GsubSysInfo[subSysNum], subSysNum);
-		}
-		
+		int count = RwEngineGetNumSubSystems();
+		if(count <= 0)
+			return FALSE;
+
 		/* Get the default selection */
 		GcurSel = RwEngineGetCurrentSubSystem();
 #ifdef IMPROVED_VIDEOMODE
-		if(FrontEndMenuManager.m_nPrefsSubsystem < GnumSubSystems)
+		if(FrontEndMenuManager.m_nPrefsSubsystem >= 0 && FrontEndMenuManager.m_nPrefsSubsystem < count)
 			GcurSel = FrontEndMenuManager.m_nPrefsSubsystem;
 #endif
 	}
@@ -836,7 +824,13 @@ psSelectDevice()
 		   FrontEndMenuManager.m_nPrefsHeight == 0 ||
 		   FrontEndMenuManager.m_nPrefsDepth == 0){
 			// Defaults if nothing specified
-			const GLFWvidmode *mode = glfwGetVideoMode(glfwGetPrimaryMonitor());
+			int count;
+			GLFWmonitor **monitors = glfwGetMonitors(&count);
+			if(GcurSel >= count)
+				return FALSE;
+			const GLFWvidmode *mode = glfwGetVideoMode(monitors[GcurSel]);
+			if(!mode)
+				return FALSE;
 			FrontEndMenuManager.m_nPrefsWidth = mode->width;
 			FrontEndMenuManager.m_nPrefsHeight = mode->height;
 			FrontEndMenuManager.m_nPrefsDepth = 32;
@@ -845,6 +839,7 @@ psSelectDevice()
 
 		// Find the videomode that best fits what we got from the settings file
 		RwInt32 bestFsMode = -1;
+		RwInt32 firstFsMode = -1;
 		RwInt32 bestWidth = -1;
 		RwInt32 bestHeight = -1;
 		RwInt32 bestDepth = -1;
@@ -854,6 +849,7 @@ psSelectDevice()
 			if (!(vm.flags & rwVIDEOMODEEXCLUSIVE)){
 				bestWndMode = GcurSelVM;
 			} else {
+				if(firstFsMode < 0) firstFsMode = GcurSelVM;
 				// try the largest one that isn't larger than what we wanted
 				if(vm.width >= bestWidth && vm.width <= FrontEndMenuManager.m_nPrefsWidth &&
 				   vm.height >= bestHeight && vm.height <= FrontEndMenuManager.m_nPrefsHeight &&
@@ -866,6 +862,7 @@ psSelectDevice()
 			}
 		}
 
+		if(bestFsMode < 0) bestFsMode = firstFsMode;
 		if(bestFsMode < 0){
 			printf("WARNING: Cannot find desired video mode, selecting device cancelled\n");
 			return FALSE;
@@ -1074,8 +1071,20 @@ void psPostRWinit(void)
 	_InputInitialiseJoys();
 	_InputInitialiseMouse(false);
 
-	if(!(vm.flags & rwVIDEOMODEEXCLUSIVE))
+	if(!(vm.flags & rwVIDEOMODEEXCLUSIVE)){
 		glfwSetWindowSize(PSGLOBAL(window), RsGlobal.maximumWidth, RsGlobal.maximumHeight);
+		int count, x, y, width, height;
+		GLFWmonitor **monitors = glfwGetMonitors(&count);
+		// Wayland compositors control window placement.
+#if GLFW_VERSION_MAJOR > 3 || (GLFW_VERSION_MAJOR == 3 && GLFW_VERSION_MINOR >= 4)
+		if(glfwGetPlatform() != GLFW_PLATFORM_WAYLAND)
+#endif
+		if(count > 1 && GcurSel < count){
+			glfwGetMonitorWorkarea(monitors[GcurSel], &x, &y, &width, &height);
+			glfwSetWindowPos(PSGLOBAL(window), x + Max(0, (width - RsGlobal.maximumWidth)/2),
+			                 y + Max(0, (height - RsGlobal.maximumHeight)/2));
+		}
+	}
 
 	// Make sure all keys are released
 	CPad::GetPad(0)->Clear(true);
@@ -1087,15 +1096,16 @@ void psPostRWinit(void)
  */
 RwBool _psSetVideoMode(RwInt32 subSystem, RwInt32 videoMode)
 {
+	// Mode indices are local to a monitor. Match by dimensions again on change.
+	useDefault = subSystem == GcurSel;
+	_psFreeVideoModeList();
 	RwInitialised = FALSE;
-	
+
 	RsEventHandler(rsRWTERMINATE, nil);
 	
 	GcurSel = subSystem;
 	GcurSelVM = videoMode;
-	
-	useDefault = TRUE;
-	
+
 	if ( RsEventHandler(rsRWINITIALIZE, &openParams) == rsEVENTERROR )
 		return FALSE;
 

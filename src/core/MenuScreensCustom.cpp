@@ -43,6 +43,66 @@
 	#define VIDEOMODE_SELECTOR
 #endif
 
+#if defined(LIBRW_GLFW) && defined(IMPROVED_VIDEOMODE) && !defined(GTA_HANDHELD)
+static int pendingMonitor = -1;
+
+static wchar *MonitorDraw(bool *disabled, bool hovering)
+{
+	static wchar label[64];
+	CMenuManager &menu = FrontEndMenuManager;
+	int count;
+	GLFWmonitor **monitors = glfwGetMonitors(&count);
+	*disabled = !menu.m_bGameNotLoaded || count < 2;
+	if(!hovering || *disabled || pendingMonitor >= count)
+		pendingMonitor = -1;
+
+	int current = menu.m_nPrefsSubsystem;
+	int selected = pendingMonitor >= 0 ? pendingMonitor : current;
+	if(hovering){
+		if(selected != current)
+			menu.SetHelperText(1);
+		else if(menu.m_nHelperTextMsgId == 1)
+			menu.ResetHelperText();
+	}
+
+	const char *name = selected >= 0 && selected < count ? glfwGetMonitorName(monitors[selected]) : nil;
+	snprintf(gString, 64, "%d  %.22s", selected + 1, name ? name : "-");
+	AsciiToUnicode(gString, label);
+	return label;
+}
+
+static void MonitorButtonPress(int8 action)
+{
+	CMenuManager &menu = FrontEndMenuManager;
+	int count;
+	glfwGetMonitors(&count);
+	if(action == FEOPTION_ACTION_FOCUSLOSS || !menu.m_bGameNotLoaded || count < 2){
+		if(pendingMonitor >= 0 && pendingMonitor != menu.m_nPrefsSubsystem)
+			menu.SetHelperText(3);
+		pendingMonitor = -1;
+		return;
+	}
+
+	if(action == FEOPTION_ACTION_LEFT || action == FEOPTION_ACTION_RIGHT){
+		int from = pendingMonitor >= 0 ? pendingMonitor : menu.m_nPrefsSubsystem;
+		pendingMonitor = (from + count + (action == FEOPTION_ACTION_RIGHT ? 1 : -1)) % count;
+	}else if(action == FEOPTION_ACTION_SELECT && pendingMonitor >= 0 &&
+	         pendingMonitor < count && pendingMonitor != menu.m_nPrefsSubsystem){
+		menu.m_nPrefsSubsystem = pendingMonitor;
+		pendingMonitor = -1;
+		_psSelectScreenVM(menu.m_nPrefsVideoMode);
+		DMAudio.ChangeMusicMode(MUSICMODE_FRONTEND);
+		DMAudio.Service();
+		menu.SetHelperText(0);
+		menu.SaveSettings();
+	}
+}
+
+#define MONITOR_SELECTOR MENUACTION_CFO_DYNAMIC, "FEH_DIS", { new CCFODynamic(nil, nil, nil, MonitorDraw, MonitorButtonPress) }, 0, 0, MENUALIGN_LEFT,
+#else
+#define MONITOR_SELECTOR
+#endif
+
 #ifdef MULTISAMPLING
 	#define MULTISAMPLING_SELECTOR MENUACTION_CFO_DYNAMIC, "FED_AAS", { new CCFODynamic((int8*)&FrontEndMenuManager.m_nPrefsMSAALevel, "Graphics", "MultiSampling", MultiSamplingDraw, MultiSamplingButtonPress) }, 0, 0, MENUALIGN_LEFT,
 #else
@@ -445,6 +505,7 @@ CMenuScreenCustom aScreens[] = {
 		MENUACTION_HUD,			"FED_HUD", {nil, SAVESLOT_NONE, MENUPAGE_DISPLAY_SETTINGS}, 0, 0, MENUALIGN_LEFT,
 		MENUACTION_SCREENRES,	"FED_RES", {nil, SAVESLOT_NONE, MENUPAGE_DISPLAY_SETTINGS}, 0, 0, MENUALIGN_LEFT,
 		VIDEOMODE_SELECTOR
+		MONITOR_SELECTOR
 		MULTISAMPLING_SELECTOR
 		ISLAND_LOADING_SELECTOR
 		DUALPASS_SELECTOR
@@ -770,13 +831,14 @@ CMenuScreenCustom aScreens[] = {
 
 #ifdef GRAPHICS_MENU_OPTIONS
 	// MENUPAGE_GRAPHICS_SETTINGS
-	{ "FET_GFX", MENUPAGE_OPTIONS, new CCustomScreenLayout({40, 78, 25, true, true}), GraphicsGoBack,
+	{ "FET_GFX", MENUPAGE_OPTIONS, new CCustomScreenLayout({40, 78, 23, true, true}), GraphicsGoBack,
 
 #ifndef GTA_HANDHELD
 		MENUACTION_SCREENRES,	"FED_RES", { nil, SAVESLOT_NONE, MENUPAGE_GRAPHICS_SETTINGS }, 0, 0, MENUALIGN_LEFT,
 #endif
 		MENUACTION_WIDESCREEN,	"FED_WIS", { nil, SAVESLOT_NONE, MENUPAGE_GRAPHICS_SETTINGS }, 0, 0, MENUALIGN_LEFT,
 		VIDEOMODE_SELECTOR
+		MONITOR_SELECTOR
 #ifdef LEGACY_MENU_OPTIONS
 		MENUACTION_FRAMESYNC,	"FEM_VSC", {nil, SAVESLOT_NONE, MENUPAGE_GRAPHICS_SETTINGS}, 0, 0, MENUALIGN_LEFT,
 #endif

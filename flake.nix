@@ -89,6 +89,7 @@
 
             # 由于从flake inputs复制，目录可能是只读的
             chmod -R u+w $sourceRoot/vendor
+            patch -d "$sourceRoot/vendor/librw" -p1 < "$sourceRoot/patches/librw-monitor.patch"
           '';
 
           nativeBuildInputs = [
