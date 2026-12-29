@@ -1098,6 +1098,7 @@ FED_HUD	角色状态栏
 FED_MBL	动态模糊
 FED_MFX	材质特效
 FED_MIP	MIP 映射
+FED_MON	显示器
 FED_NEO	NEO
 FED_PAH	Parse Heap
 FED_POS	屏幕位置

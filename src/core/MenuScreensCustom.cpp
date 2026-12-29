@@ -98,7 +98,7 @@ static void MonitorButtonPress(int8 action)
 	}
 }
 
-#define MONITOR_SELECTOR MENUACTION_CFO_DYNAMIC, "FEH_DIS", { new CCFODynamic(nil, nil, nil, MonitorDraw, MonitorButtonPress) }, 0, 0, MENUALIGN_LEFT,
+#define MONITOR_SELECTOR MENUACTION_CFO_DYNAMIC, "FED_MON", { new CCFODynamic(nil, nil, nil, MonitorDraw, MonitorButtonPress) }, 0, 0, MENUALIGN_LEFT,
 #else
 #define MONITOR_SELECTOR
 #endif
