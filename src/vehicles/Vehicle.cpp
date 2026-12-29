@@ -435,7 +435,7 @@ CVehicle::FlyingControl(eFlightModel flightModel)
 		float rZ = Pow(vecResistance.z, CTimer::GetTimeStep());
 		CVector vecTurnSpeed = Multiply3x3(m_vecTurnSpeed, GetMatrix());
 		vecTurnSpeed.x *= rX;
-		float fResistance = vecTurnSpeed.y * (1.0f / (pFlyingHandling->vecSpeedRes.y * SQR(vecTurnSpeed.y) + 1.0f)) * rY - vecTurnSpeed.y;
+		float fResistance = vecTurnSpeed.y * rY / Pow(pFlyingHandling->vecSpeedRes.y * SQR(vecTurnSpeed.y) + 1.0f, CTimer::GetTimeStepFix()) - vecTurnSpeed.y;
 		vecTurnSpeed.z *= rZ;
 		m_vecTurnSpeed = Multiply3x3(GetMatrix(), vecTurnSpeed);
 		ApplyTurnForce(-GetUp() * fResistance * m_fTurnMass, GetRight() + Multiply3x3(GetMatrix(), m_vecCentreOfMass));
@@ -538,7 +538,8 @@ CVehicle::FlyingControl(eFlightModel flightModel)
 
 		float rX = Pow(flyingHandling->vecTurnRes.x, CTimer::GetTimeStep());
 		float rY = Pow(flyingHandling->vecTurnRes.y, CTimer::GetTimeStep());
-		float rZ = Pow(flyingHandling->vecTurnRes.z, CTimer::GetTimeStep());
+		// The outer power already scales yaw damping with elapsed time.
+		float rZ = Pow(flyingHandling->vecTurnRes.z, CTimer::GetDefaultTimeStep());
 		CVector vecTurnSpeed = Multiply3x3(m_vecTurnSpeed, GetMatrix());
 		float fResistanceMultiplier = Pow(1.0f / (flyingHandling->vecSpeedRes.z * SQR(vecTurnSpeed.z) + 1.0f) * rZ, CTimer::GetTimeStep());
 		float fResistance = vecTurnSpeed.z * fResistanceMultiplier - vecTurnSpeed.z;
@@ -775,33 +776,35 @@ CVehicle::BladeColSectorList(CPtrList &list, CColModel &rotorColModel, CMatrix &
 float fBurstSpeedMax = 0.3f;
 float fBurstTyreMod = 0.13f;
 
+// At high FPS a small sideways push can exceed one frame's grip without
+// exceeding the 30 Hz skid threshold. Still cap the actual impulse by dt.
+static bool
+ExceedsSkidThreshold(CVehicle *vehicle, float speedSq, float adhesion)
+{
+	if(vehicle->GetStatus() != STATUS_ABANDONED && vehicle->GetStatus() != STATUS_WRECKED)
+		return true;
+	const float step = Min(CTimer::GetTimeStepFix(), 1.0f);
+	return speedSq * sq(step) > sq(adhesion);
+}
+
 void
 CVehicle::ProcessWheel(CVector &wheelFwd, CVector &wheelRight, CVector &wheelContactSpeed, CVector &wheelContactPoint,
 	int32 wheelsOnGround, float thrust, float brake, float adhesion, int8 wheelId, float *wheelSpeed, tWheelState *wheelState, uint16 wheelStatus)
 {
-	// BUG: using statics here is probably a bad idea
-	static bool bAlreadySkidding = false;	// this is never reset
-	static bool bBraking;
-	static bool bDriving;
-
-#ifdef FIX_SIGNIFICANT_BUGS
-	bAlreadySkidding = false;
-#endif
+	const bool bAlreadySkidding = *wheelState != WHEEL_STATE_NORMAL;
 
 	// how much force we want to apply in these axes
 	float fwd = 0.0f;
 	float right = 0.0f;
 
-	bBraking = brake != 0.0f;
+	const bool bBraking = brake != 0.0f;
 	if(bBraking)
 		thrust = 0.0f;
-	bDriving = thrust != 0.0f;
+	const bool bDriving = thrust != 0.0f;
 
 	float contactSpeedFwd = DotProduct(wheelContactSpeed, wheelFwd);
 	float contactSpeedRight = DotProduct(wheelContactSpeed, wheelRight);
 
-	if(*wheelState != WHEEL_STATE_NORMAL)
-		bAlreadySkidding = true;
 	*wheelState = WHEEL_STATE_NORMAL;
 
 	adhesion *= CTimer::GetTimeStep();
@@ -812,12 +815,6 @@ CVehicle::ProcessWheel(CVector &wheelFwd, CVector &wheelRight, CVector &wheelCon
 	if(contactSpeedRight != 0.0f){
 		// exert opposing force
 		right = -contactSpeedRight/wheelsOnGround;
-		// BUG?
-		// contactSpeedRight is independent of framerate but right has timestep as a factor
-		// so we probably have to fix this
-		// fixing this causes jittery cars at 15fps, and causes the car to move backwards slowly at 18fps
-		// at 19fps, the effects are gone ...
-		//right *= CTimer::GetTimeStepFix();
 
 		if(wheelStatus == WHEEL_STATUS_BURST){
 			float fwdspeed = Min(contactSpeedFwd, fBurstSpeedMax);
@@ -838,12 +835,6 @@ CVehicle::ProcessWheel(CVector &wheelFwd, CVector &wheelRight, CVector &wheelCon
 		}
 	}else if(contactSpeedFwd != 0.0f){
 		fwd = -contactSpeedFwd/wheelsOnGround;
-#ifdef FIX_BUGS
-		// contactSpeedFwd is independent of framerate but fwd has timestep as a factor
-		// so we probably have to fix this
-		// better get rid of it here too
-		//fwd *= CTimer::GetTimeStepFix();
-#endif
 
 		if(!bBraking){
 			if(m_fGasPedal < 0.01f){
@@ -877,7 +868,8 @@ CVehicle::ProcessWheel(CVector &wheelFwd, CVector &wheelRight, CVector &wheelCon
 
 	float speedSq = sq(right) + sq(fwd);
 	if(sq(adhesion) < speedSq){
-		if(*wheelState != WHEEL_STATE_FIXED){
+		const bool skidding = ExceedsSkidThreshold(this, speedSq, adhesion);
+		if(skidding && *wheelState != WHEEL_STATE_FIXED){
 			if(bDriving && contactSpeedFwd < 0.2f)
 				*wheelState = WHEEL_STATE_SPINNING;
 			else
@@ -885,7 +877,7 @@ CVehicle::ProcessWheel(CVector &wheelFwd, CVector &wheelRight, CVector &wheelCon
 		}
 
 		float l = Sqrt(speedSq);
-		float tractionLoss = bAlreadySkidding ? 1.0f : pHandling->fTractionLoss;
+		float tractionLoss = (bAlreadySkidding || !skidding) ? 1.0f : pHandling->fTractionLoss;
 		right *= adhesion * tractionLoss / l;
 		fwd *= adhesion * tractionLoss / l;
 	}
@@ -935,31 +927,21 @@ void
 CVehicle::ProcessBikeWheel(CVector &wheelFwd, CVector &wheelRight, CVector &wheelContactSpeed, CVector &wheelContactPoint,
 	int32 wheelsOnGround, float thrust, float brake, float adhesion, float destabTraction, int8 wheelId, float *wheelSpeed, tWheelState *wheelState, eBikeWheelSpecial special, uint16 wheelStatus)
 {
-	// BUG: using statics here is probably a bad idea
-	static bool bAlreadySkidding = false;	// this is never reset
-	static bool bBraking;
-	static bool bDriving;
-	static bool bReversing;
-
-#ifdef FIX_SIGNIFICANT_BUGS
-	bAlreadySkidding = false;
-#endif
+	const bool bAlreadySkidding = *wheelState != WHEEL_STATE_NORMAL;
 
 	// how much force we want to apply in these axes
 	float fwd = 0.0f;
 	float right = 0.0f;
 
-	bBraking = brake != 0.0f;
+	const bool bBraking = brake != 0.0f;
 	if(bBraking)
 		thrust = 0.0f;
-	bDriving = thrust != 0.0f;
-	bReversing = thrust < 0.0f;
+	const bool bDriving = thrust != 0.0f;
+	const bool bReversing = thrust < 0.0f;
 
 	float contactSpeedFwd = DotProduct(wheelContactSpeed, wheelFwd);
 	float contactSpeedRight;
 
-	if(*wheelState != WHEEL_STATE_NORMAL)
-		bAlreadySkidding = true;
 	*wheelState = WHEEL_STATE_NORMAL;
 
 	adhesion *= CTimer::GetTimeStep();
@@ -975,12 +957,6 @@ CVehicle::ProcessBikeWheel(CVector &wheelFwd, CVector &wheelRight, CVector &whee
 	if(contactSpeedRight != 0.0f){
 		// exert opposing force
 		right = -contactSpeedRight/wheelsOnGround;
-#ifdef FIX_BUGS
-		// contactSpeedRight is independent of framerate but right has timestep as a factor
-		// so we probably have to fix this
-		// see above
-		//right *= CTimer::GetTimeStepFix();
-#endif
 
 		if(wheelStatus == WHEEL_STATUS_BURST){
 			float fwdspeed = Min(contactSpeedFwd, fBurstBikeSpeedMax);
@@ -1001,12 +977,6 @@ CVehicle::ProcessBikeWheel(CVector &wheelFwd, CVector &wheelRight, CVector &whee
 		}
 	}else if(contactSpeedFwd != 0.0f){
 		fwd = -contactSpeedFwd/wheelsOnGround;
-#ifdef FIX_BUGS
-		// contactSpeedFwd is independent of framerate but fwd has timestep as a factor
-		// so we probably have to fix this
-		// see above
-		//fwd *= CTimer::GetTimeStepFix();
-#endif
 
 		if(!bBraking){
 			if(m_fGasPedal < 0.01f){
@@ -1040,7 +1010,8 @@ CVehicle::ProcessBikeWheel(CVector &wheelFwd, CVector &wheelRight, CVector &whee
 
 	float speedSq = sq(right) + sq(fwd);
 	if(sq(adhesion) < speedSq){
-		if(*wheelState != WHEEL_STATE_FIXED){
+		const bool skidding = ExceedsSkidThreshold(this, speedSq, adhesion);
+		if(skidding && *wheelState != WHEEL_STATE_FIXED){
 			if(bDriving && contactSpeedFwd < 0.2f)
 				*wheelState = WHEEL_STATE_SPINNING;
 			else
@@ -1048,7 +1019,7 @@ CVehicle::ProcessBikeWheel(CVector &wheelFwd, CVector &wheelRight, CVector &whee
 		}
 
 		float l = Sqrt(speedSq);
-		float tractionLoss = bAlreadySkidding ? 1.0f : pHandling->fTractionLoss;
+		float tractionLoss = (bAlreadySkidding || !skidding) ? 1.0f : pHandling->fTractionLoss;
 		right *= adhesion * tractionLoss / l;
 		fwd *= adhesion * tractionLoss / l;
 
@@ -1086,8 +1057,32 @@ CVehicle::ProcessBikeWheel(CVector &wheelFwd, CVector &wheelRight, CVector &whee
 	}
 }
 
+// Wheel speed is measured in radians per 30 Hz frame, including at lift-off.
+void
+CVehicle::UpdateAirborneWheel(float &speed, float &rotation, bool driven, float acceleration)
+{
+	const float step = CTimer::GetTimeStepFix();
+	if(driven){
+		float change = 0.0f;
+		if(acceleration > 0.0f && speed < 2.0f)
+			change = -0.2f;
+		else if(acceleration <= 0.0f && speed > -2.0f)
+			change = 0.1f;
+
+		// Sum the original speed-then-rotate updates over fractional frames.
+		rotation += step * (speed + 0.5f * (step + 1.0f) * change);
+		speed += step * change;
+	}else{
+		const float drag = 0.95f;
+		const float decay = Pow(drag, step);
+		// Geometric sum of the damped speeds, including the first decay.
+		rotation += speed * drag * ((1.0f - decay) / (1.0f - drag));
+		speed *= decay;
+	}
+}
+
 float
-CVehicle::ProcessWheelRotation(tWheelState state, const CVector &fwd, const CVector &speed, float radius)
+CVehicle::GetWheelSpeed(tWheelState state, const CVector &fwd, const CVector &speed, float radius)
 {
 	float angularVelocity;
 	switch(state){
@@ -1101,7 +1096,7 @@ CVehicle::ProcessWheelRotation(tWheelState state, const CVector &fwd, const CVec
 		angularVelocity = -DotProduct(fwd, speed) / radius;	// forward speed
 		break;
 	}
-	return angularVelocity * CTimer::GetTimeStep();
+	return angularVelocity * CTimer::GetDefaultTimeStep();
 }
 
 int

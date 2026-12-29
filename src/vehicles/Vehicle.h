@@ -336,7 +336,8 @@ public:
 		int32 wheelsOnGround, float thrust, float brake, float adhesion, float destabTraction, int8 wheelId, float *wheelSpeed, tWheelState *wheelState, eBikeWheelSpecial special, uint16 wheelStatus);
 	void ExtinguishCarFire(void);
 	void ProcessDelayedExplosion(void);
-	float ProcessWheelRotation(tWheelState state, const CVector &fwd, const CVector &speed, float radius);
+	static void UpdateAirborneWheel(float &speed, float &rotation, bool driven, float acceleration);
+	float GetWheelSpeed(tWheelState state, const CVector &fwd, const CVector &speed, float radius);
 	int FindTyreNearestPoint(float x, float y);
 	bool IsLawEnforcementVehicle(void);
 	void ChangeLawEnforcerState(uint8 enable);

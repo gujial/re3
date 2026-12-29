@@ -893,7 +893,7 @@ CPlayerPed::PlayerControl1stPersonRunAround(CPad *padUsed)
 
 				float angleSin = Sin(m_fRotationCur); // originally sin(DEGTORAD(RADTODEG(m_fRotationCur))) o_O
 				float angleCos = Cos(m_fRotationCur);
-				ApplyMoveForce(-angleSin * 3.0f, 3.0f * angleCos, 0.05f);
+				ApplyMoveForce(CVector(-angleSin * 3.0f, 3.0f * angleCos, 0.05f) * CTimer::GetTimeStepFix());
 			}
 		} else if (bIsLanding) {
 			m_fMoveSpeed = 0.0f;
@@ -1539,7 +1539,7 @@ CPlayerPed::PlayerControlZelda(CPad *padUsed)
 
 				float angleSin = Sin(m_fRotationCur); // originally sin(DEGTORAD(RADTODEG(m_fRotationCur))) o_O
 				float angleCos = Cos(m_fRotationCur);
-				ApplyMoveForce(-angleSin * 3.0f, 3.0f * angleCos, 0.05f);
+				ApplyMoveForce(CVector(-angleSin * 3.0f, 3.0f * angleCos, 0.05f) * CTimer::GetTimeStepFix());
 			}
 		} else if (bIsLanding) {
 			m_fMoveSpeed = 0.0f;

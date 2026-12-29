@@ -302,7 +302,7 @@ void CCrane::Update(void)
 					m_nCraneState = DROPPING_TARGET;
 					if (m_pVehiclePickedUp) {
 						m_pVehiclePickedUp->bUsesCollision = true;
-						m_pVehiclePickedUp->m_nStaticFrames = 0;
+						m_pVehiclePickedUp->m_nStaticTicks = 0;
 						++m_nVehiclesCollected;
 						if (m_bIsMilitaryCrane) {
 							CCranes::RegisterCarForMilitaryCrane(m_pVehiclePickedUp->GetModelIndex());

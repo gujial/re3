@@ -11,6 +11,9 @@ class CTimer
 	static float ms_fTimeScale;
 	static float ms_fTimeStep;
 	static float ms_fTimeStepNonClipped;
+	static uint32 m_timeStepTicks;
+	static double m_tickRemainder;
+	static void UpdateTimeStepTicks(void);
 #ifdef FIX_BUGS
 	static uint32 m_LogicalFrameCounter;
 	static uint32 m_LogicalFramesPassed;
@@ -62,9 +65,14 @@ public:
 	friend bool GenericSave(int file);
 	friend class CMemoryCard;
 
-#ifdef FIX_BUGS
 	static float GetDefaultTimeStep(void) { return 50.0f / 30.0f; }
 	static float GetTimeStepFix(void) { return GetTimeStep() / GetDefaultTimeStep(); }
+
+	// Fractional 30 Hz frames for compact timers. One millisecond is 144 ticks.
+	static const uint32 TICKS_PER_FRAME = 4800;
+	static uint32 GetTimeStepTicks(void) { return m_timeStepTicks; }
+
+#ifdef FIX_BUGS
 	static uint32 GetLogicalFrameCounter(void) { return m_LogicalFrameCounter; }
 	static uint32 GetLogicalFramesPassed(void) { return m_LogicalFramesPassed; }
 #endif

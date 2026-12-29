@@ -1,3 +1,4 @@
+#include <initializer_list>
 #include "common.h"
 #include "main.h"
 
@@ -471,7 +472,7 @@ CAutomobile::ProcessControl(void)
 
 		pHandling->Transmission.CalculateGearForSimpleCar(AutoPilot.m_fMaxTrafficSpeed/50.0f, m_nCurrentGear);
 
-		wheelRot = ProcessWheelRotation(WHEEL_STATE_NORMAL, GetForward(), m_vecMoveSpeed, 0.35f);
+		wheelRot = GetWheelSpeed(WHEEL_STATE_NORMAL, GetForward(), m_vecMoveSpeed, 0.35f) * CTimer::GetTimeStepFix();
 		for(i = 0; i < 4; i++)
 			m_aWheelRotation[i] += wheelRot;
 
@@ -580,31 +581,25 @@ CAutomobile::ProcessControl(void)
 			distanceLimit = 0.005f;
 		}
 
-		m_vecMoveSpeedAvg = (m_vecMoveSpeedAvg + m_vecMoveSpeed)/2.0f;
-		m_vecTurnSpeedAvg = (m_vecTurnSpeedAvg + m_vecTurnSpeed)/2.0f;
+		UpdateSpeedAverages();
 
-		if(m_vecMoveSpeedAvg.MagnitudeSqr() <= sq(moveSpeedLimit*CTimer::GetTimeStep()) &&
-		   m_vecTurnSpeedAvg.MagnitudeSqr() <= sq(turnSpeedLimit*CTimer::GetTimeStep()) &&
-		   m_fDistanceTravelled < distanceLimit &&
+		if(m_vecMoveSpeedAvg.MagnitudeSqr() <= sq(moveSpeedLimit*CTimer::GetDefaultTimeStep()) &&
+		   m_vecTurnSpeedAvg.MagnitudeSqr() <= sq(turnSpeedLimit*CTimer::GetDefaultTimeStep()) &&
+		   m_fDistanceTravelled < distanceLimit * CTimer::GetTimeStepFix() &&
 		   !(m_fDamageImpulse > 0.0f && m_pDamageEntity && m_pDamageEntity->IsPed()) ||
 		   makeStatic){
-			m_nStaticFrames++;
-
-			if(m_nStaticFrames > 10 || makeStatic)
+			if(HasBeenStillLongEnough() || makeStatic)
 				if(!CCarCtrl::MapCouldMoveInThisArea(GetPosition().x, GetPosition().y)){
-					if(!makeStatic || m_nStaticFrames > 10)
-						m_nStaticFrames = 10;
-
 					skipPhysics = true;
 
 					m_vecMoveSpeed = CVector(0.0f, 0.0f, 0.0f);
 					m_vecTurnSpeed = CVector(0.0f, 0.0f, 0.0f);
 				}
-		}else
-			m_nStaticFrames = 0;
+		}else if(CTimer::GetTimeStep() > 0.0f)
+			m_nStaticTicks = 0;
 		if(IsRealHeli() && m_aWheelSpeed[1] > 0.0f){
 			skipPhysics = false;
-			m_nStaticFrames = 0;
+			m_nStaticTicks = 0;
 		}
 	}
 
@@ -620,7 +615,7 @@ CAutomobile::ProcessControl(void)
 
 	if(bRestingOnPhysical){
 		skipPhysics = false;
-		m_nStaticFrames = 0;
+		m_nStaticTicks = 0;
 	}
 
 	VehicleDamage(0.0f, 0);
@@ -915,8 +910,8 @@ CAutomobile::ProcessControl(void)
 			}
 		}
 
-		static float fThrust;
-		static tWheelState WheelState[4];
+		float fThrust;
+		tWheelState WheelState[4] = {};
 
 		bool rearWheelsFirst = !!(pHandling->Flags & HANDLING_REARWHEEL_1ST);
 
@@ -1017,35 +1012,12 @@ CAutomobile::ProcessControl(void)
 		}
 
 		// Process front wheels off ground
-
 		if(!IsRealHeli()){
-			if(m_aWheelTimer[CARWHEEL_FRONT_LEFT] <= 0.0f){
-				if(mod_HandlingManager.HasFrontWheelDrive(pHandling->nIdentifier) && acceleration != 0.0f){
-					if(acceleration > 0.0f){
-						if(m_aWheelSpeed[CARWHEEL_FRONT_LEFT] < 2.0f)
-							m_aWheelSpeed[CARWHEEL_FRONT_LEFT] -= 0.2f;
-					}else{
-						if(m_aWheelSpeed[CARWHEEL_FRONT_LEFT] > -2.0f)
-							m_aWheelSpeed[CARWHEEL_FRONT_LEFT] += 0.1f;
-					}
-				}else{
-					m_aWheelSpeed[CARWHEEL_FRONT_LEFT] *= 0.95f;
-				}
-				m_aWheelRotation[CARWHEEL_FRONT_LEFT] += m_aWheelSpeed[CARWHEEL_FRONT_LEFT];
-			}
-			if(m_aWheelTimer[CARWHEEL_FRONT_RIGHT] <= 0.0f){
-				if(mod_HandlingManager.HasFrontWheelDrive(pHandling->nIdentifier) && acceleration != 0.0f){
-					if(acceleration > 0.0f){
-						if(m_aWheelSpeed[CARWHEEL_FRONT_RIGHT] < 2.0f)
-							m_aWheelSpeed[CARWHEEL_FRONT_RIGHT] -= 0.2f;
-					}else{
-						if(m_aWheelSpeed[CARWHEEL_FRONT_RIGHT] > -2.0f)
-							m_aWheelSpeed[CARWHEEL_FRONT_RIGHT] += 0.1f;
-					}
-				}else{
-					m_aWheelSpeed[CARWHEEL_FRONT_RIGHT] *= 0.95f;
-				}
-				m_aWheelRotation[CARWHEEL_FRONT_RIGHT] += m_aWheelSpeed[CARWHEEL_FRONT_RIGHT];
+			const bool driven = acceleration != 0.0f && mod_HandlingManager.HasFrontWheelDrive(pHandling->nIdentifier);
+			for(int wheel : { CARWHEEL_FRONT_LEFT, CARWHEEL_FRONT_RIGHT }){
+				if(m_aWheelTimer[wheel] > 0.0f)
+					continue;
+				UpdateAirborneWheel(m_aWheelSpeed[wheel], m_aWheelRotation[wheel], driven, acceleration);
 			}
 		}
 		}
@@ -1073,8 +1045,7 @@ CAutomobile::ProcessControl(void)
 			}else if(m_doingBurnout && mod_HandlingManager.HasRearWheelDrive(pHandling->nIdentifier)){
 				rearBrake = 0.0f;
 				rearTraction = 0.0f;
-				// BUG: missing timestep
-				ApplyTurnForce(contactPoints[CARWHEEL_REAR_LEFT], -0.001f*m_fTurnMass*m_fSteerAngle*GetRight());
+				ApplyTurnForce(contactPoints[CARWHEEL_REAR_LEFT] * CTimer::GetTimeStepFix(), -0.001f*m_fTurnMass*m_fSteerAngle*GetRight());
 			}else if(m_fTireTemperature > 1.0f){
 				rearTraction *= m_fTireTemperature;
 			}
@@ -1174,39 +1145,16 @@ CAutomobile::ProcessControl(void)
 		}
 
 		// Process rear wheels off ground
-
 		if(!IsRealHeli()){
-			if(m_aWheelTimer[CARWHEEL_REAR_LEFT] <= 0.0f){
-				if(bIsHandbrakeOn)
-					m_aWheelSpeed[CARWHEEL_REAR_LEFT] = 0.0f;
-				else if(mod_HandlingManager.HasRearWheelDrive(pHandling->nIdentifier) && acceleration != 0.0f){
-					if(acceleration > 0.0f){
-						if(m_aWheelSpeed[CARWHEEL_REAR_LEFT] < 2.0f)
-							m_aWheelSpeed[CARWHEEL_REAR_LEFT] -= 0.2f;
-					}else{
-						if(m_aWheelSpeed[CARWHEEL_REAR_LEFT] > -2.0f)
-							m_aWheelSpeed[CARWHEEL_REAR_LEFT] += 0.1f;
-					}
-				}else{
-					m_aWheelSpeed[CARWHEEL_REAR_LEFT] *= 0.95f;
+			const bool driven = acceleration != 0.0f && mod_HandlingManager.HasRearWheelDrive(pHandling->nIdentifier);
+			for(int wheel : { CARWHEEL_REAR_LEFT, CARWHEEL_REAR_RIGHT }){
+				if(m_aWheelTimer[wheel] > 0.0f)
+					continue;
+				if(bIsHandbrakeOn){
+					m_aWheelSpeed[wheel] = 0.0f;
+					continue;
 				}
-				m_aWheelRotation[CARWHEEL_REAR_LEFT] += m_aWheelSpeed[CARWHEEL_REAR_LEFT];
-			}
-			if(m_aWheelTimer[CARWHEEL_REAR_RIGHT] <= 0.0f){
-				if(bIsHandbrakeOn)
-					m_aWheelSpeed[CARWHEEL_REAR_RIGHT] = 0.0f;
-				else if(mod_HandlingManager.HasRearWheelDrive(pHandling->nIdentifier) && acceleration != 0.0f){
-					if(acceleration > 0.0f){
-						if(m_aWheelSpeed[CARWHEEL_REAR_RIGHT] < 2.0f)
-							m_aWheelSpeed[CARWHEEL_REAR_RIGHT] -= 0.2f;
-					}else{
-						if(m_aWheelSpeed[CARWHEEL_REAR_RIGHT] > -2.0f)
-							m_aWheelSpeed[CARWHEEL_REAR_RIGHT] += 0.1f;
-					}
-				}else{
-					m_aWheelSpeed[CARWHEEL_REAR_RIGHT] *= 0.95f;
-				}
-				m_aWheelRotation[CARWHEEL_REAR_RIGHT] += m_aWheelSpeed[CARWHEEL_REAR_RIGHT];
+				UpdateAirborneWheel(m_aWheelSpeed[wheel], m_aWheelRotation[wheel], driven, acceleration);
 			}
 		}
 
@@ -1307,35 +1255,12 @@ CAutomobile::ProcessControl(void)
 		}
 
 		// Process front wheels off ground
-
-		if (!IsRealHeli()) {
-			if(m_aWheelTimer[CARWHEEL_FRONT_LEFT] <= 0.0f){
-				if(mod_HandlingManager.HasFrontWheelDrive(pHandling->nIdentifier) && acceleration != 0.0f){
-					if(acceleration > 0.0f){
-						if(m_aWheelSpeed[CARWHEEL_FRONT_LEFT] < 2.0f)
-							m_aWheelSpeed[CARWHEEL_FRONT_LEFT] -= 0.2f;
-					}else{
-						if(m_aWheelSpeed[CARWHEEL_FRONT_LEFT] > -2.0f)
-							m_aWheelSpeed[CARWHEEL_FRONT_LEFT] += 0.1f;
-					}
-				}else{
-					m_aWheelSpeed[CARWHEEL_FRONT_LEFT] *= 0.95f;
-				}
-				m_aWheelRotation[CARWHEEL_FRONT_LEFT] += m_aWheelSpeed[CARWHEEL_FRONT_LEFT];
-			}
-			if(m_aWheelTimer[CARWHEEL_FRONT_RIGHT] <= 0.0f){
-				if(mod_HandlingManager.HasFrontWheelDrive(pHandling->nIdentifier) && acceleration != 0.0f){
-					if(acceleration > 0.0f){
-						if(m_aWheelSpeed[CARWHEEL_FRONT_RIGHT] < 2.0f)
-							m_aWheelSpeed[CARWHEEL_FRONT_RIGHT] -= 0.2f;
-					}else{
-						if(m_aWheelSpeed[CARWHEEL_FRONT_RIGHT] > -2.0f)
-							m_aWheelSpeed[CARWHEEL_FRONT_RIGHT] += 0.1f;
-					}
-				}else{
-					m_aWheelSpeed[CARWHEEL_FRONT_RIGHT] *= 0.95f;
-				}
-				m_aWheelRotation[CARWHEEL_FRONT_RIGHT] += m_aWheelSpeed[CARWHEEL_FRONT_RIGHT];
+		if(!IsRealHeli()){
+			const bool driven = acceleration != 0.0f && mod_HandlingManager.HasFrontWheelDrive(pHandling->nIdentifier);
+			for(int wheel : { CARWHEEL_FRONT_LEFT, CARWHEEL_FRONT_RIGHT }){
+				if(m_aWheelTimer[wheel] > 0.0f)
+					continue;
+				UpdateAirborneWheel(m_aWheelSpeed[wheel], m_aWheelRotation[wheel], driven, acceleration);
 			}
 		}
 		}
@@ -1397,7 +1322,7 @@ CAutomobile::ProcessControl(void)
 		if(GetStatus() != STATUS_PLAYER && GetStatus() != STATUS_PLAYER_REMOTE && GetStatus() != STATUS_PHYSICS){
 			if(IsRealHeli()){
 				bEngineOn = false;
-				m_aWheelSpeed[1] = Max(m_aWheelSpeed[1]-0.0005f, 0.0f);
+				m_aWheelSpeed[1] = Max(m_aWheelSpeed[1] - 0.0005f * CTimer::GetTimeStepFix(), 0.0f);
 				if(GetModelIndex() != MI_RCRAIDER && GetModelIndex() != MI_RCGOBLIN)
 					if(m_aWheelSpeed[1] < 0.154f && m_aWheelSpeed[1] > 0.0044f)
 						playRotorSound = true;
@@ -1419,9 +1344,9 @@ CAutomobile::ProcessControl(void)
 				// Speed up rotor
 				if (m_aWheelSpeed[1] < 0.22f && !bIsInWater) {
 					if (GetModelIndex() == MI_RCRAIDER || GetModelIndex() == MI_RCGOBLIN)
-						m_aWheelSpeed[1] += 0.003f;
+						m_aWheelSpeed[1] += 0.003f * CTimer::GetTimeStepFix();
 					else
-						m_aWheelSpeed[1] += 0.001f;
+						m_aWheelSpeed[1] += 0.001f * CTimer::GetTimeStepFix();
 				}
 
 				// Fly
@@ -2579,10 +2504,10 @@ CAutomobile::PreRender(void)
 			contactPoints[i] = m_aWheelColPoints[i].point - GetPosition();
 			contactSpeeds[i] = GetSpeed(contactPoints[i]);
 			if (i == CARWHEEL_FRONT_LEFT || i == CARWHEEL_FRONT_RIGHT)
-				m_aWheelSpeed[i] = ProcessWheelRotation(m_aWheelState[i], frontWheelFwd, contactSpeeds[i], 0.5f*mi->m_wheelScale);
+				m_aWheelSpeed[i] = GetWheelSpeed(m_aWheelState[i], frontWheelFwd, contactSpeeds[i], 0.5f*mi->m_wheelScale);
 			else
-				m_aWheelSpeed[i] = ProcessWheelRotation(m_aWheelState[i], rearWheelFwd, contactSpeeds[i], 0.5f*mi->m_wheelScale);
-			m_aWheelRotation[i] += m_aWheelSpeed[i];
+				m_aWheelSpeed[i] = GetWheelSpeed(m_aWheelState[i], rearWheelFwd, contactSpeeds[i], 0.5f*mi->m_wheelScale);
+			m_aWheelRotation[i] += m_aWheelSpeed[i] * CTimer::GetTimeStepFix();
 		}
 	}
 
@@ -3102,7 +3027,8 @@ CAutomobile::ProcessControlInputs(uint8 pad)
 	else
 		bIsHandbrakeOn = true;
 
-	// Steer left/right
+	// Preserve the 30 Hz steering response when the input is held.
+	const float inputBlend = 1.0f - Pow(1.0f - 0.2f * CTimer::GetDefaultTimeStep(), CTimer::GetTimeStepFix());
 	if(CCamera::m_bUseMouse3rdPerson && !CVehicle::m_bDisableMouseSteering){
 		if(CPad::GetPad(pad)->GetMouseX() != 0.0f){
 			m_fSteerInput += fMouseSteerSens*CPad::GetPad(pad)->GetMouseX();
@@ -3111,13 +3037,11 @@ CAutomobile::ProcessControlInputs(uint8 pad)
 				m_fSteerInput *= Pow(fMouseCentreMult, CTimer::GetTimeStep());
 		}else if(CPad::GetPad(pad)->GetSteeringLeftRight() || nLastControlInput != 2){
 			// mouse hasn't move, steer with pad like below
-			m_fSteerInput += (-CPad::GetPad(pad)->GetSteeringLeftRight()/128.0f - m_fSteerInput)*
-				0.2f*CTimer::GetTimeStep();
+			m_fSteerInput += (-CPad::GetPad(pad)->GetSteeringLeftRight()/128.0f - m_fSteerInput) * inputBlend;
 			nLastControlInput = 0;
 		}
 	}else{
-		m_fSteerInput += (-CPad::GetPad(pad)->GetSteeringLeftRight()/128.0f - m_fSteerInput)*
-			0.2f*CTimer::GetTimeStep();
+		m_fSteerInput += (-CPad::GetPad(pad)->GetSteeringLeftRight()/128.0f - m_fSteerInput) * inputBlend;
 		nLastControlInput = 0;
 	}
 	m_fSteerInput = Clamp(m_fSteerInput, -1.0f, 1.0f);

@@ -16,6 +16,8 @@ uint32 CTimer::m_FrameCounter;
 float CTimer::ms_fTimeScale;
 float CTimer::ms_fTimeStep;
 float CTimer::ms_fTimeStepNonClipped;
+uint32 CTimer::m_timeStepTicks;
+double CTimer::m_tickRemainder;
 bool  CTimer::m_UserPause;
 bool  CTimer::m_CodePause; 
 #ifdef FIX_BUGS
@@ -39,12 +41,22 @@ RsTimerType suspendPcTimer;
 
 uint32 suspendDepth;
 
+void CTimer::UpdateTimeStepTicks(void)
+{
+	// Round once per simulation update and carry the fraction into the next one.
+	const double ticks = double(GetTimeStepFix()) * TICKS_PER_FRAME + m_tickRemainder;
+	m_timeStepTicks = uint32(ticks + 0.5);
+	m_tickRemainder = ticks - m_timeStepTicks;
+}
+
 void CTimer::Initialise(void)
 {
 	debug("Initialising CTimer...\n");
 	
 	ms_fTimeScale = 1.0f;
 	ms_fTimeStep = 1.0f;
+	m_tickRemainder = 0.0;
+	UpdateTimeStepTicks();
 	suspendDepth = 0;
 	m_UserPause = false;
 	m_CodePause = false;
@@ -171,6 +183,7 @@ void CTimer::Update(void)
 		m_snTimeInMilliseconds = m_snPreviousTimeInMilliseconds + 16;
 	}
   
+	UpdateTimeStepTicks();
 	m_FrameCounter++;
 }
 #else
@@ -245,6 +258,7 @@ void CTimer::Update(void)
 		m_snTimeInMilliseconds = m_snPreviousTimeInMilliseconds + 16;
 	}
   
+	UpdateTimeStepTicks();
 	m_FrameCounter++;
 }
 #endif

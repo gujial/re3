@@ -25,6 +25,7 @@ void CWaterCannon::Init(void)
 {
 	m_nId = 0;
 	m_nCur = 0;
+	m_nUpdateTicks = 0;
 	m_nTimeCreated = CTimer::GetTimeInMilliseconds();
 	
 	for ( int32 i = 0; i < NUM_SEGMENTPOINTS; i++ )
@@ -63,11 +64,19 @@ void CWaterCannon::Update_OncePerFrame(int16 index)
 {
 	ASSERT(index < NUM_WATERCANNONS);
 	
-	if (CTimer::GetTimeInMilliseconds() > m_nTimeCreated + WATERCANNON_LIFETIME )
-	{
-		m_nCur = (m_nCur + 1) % NUM_SEGMENTPOINTS;
-		m_abUsed[m_nCur] = false;
+	// Retire segments at 30 Hz and stagger pedestrian checks every four 30 Hz frames.
+	const uint32 frame = CTimer::TICKS_PER_FRAME;
+	uint32 ticks = m_nUpdateTicks + CTimer::GetTimeStepTicks();
+	bool push = false;
+	for(uint32 i = m_nUpdateTicks / frame + 1; i <= ticks / frame; ++i){
+		if(CTimer::GetTimeInMilliseconds() > m_nTimeCreated + WATERCANNON_LIFETIME){
+			m_nCur = (m_nCur + 1) % NUM_SEGMENTPOINTS;
+			m_abUsed[m_nCur] = false;
+		}
+		if(((i + index) & 3) == 0)
+			push = true;
 	}
+	m_nUpdateTicks = ticks % (4 * frame);
 	
 	for ( int32 i = 0; i < NUM_SEGMENTPOINTS; i++ )
 	{
@@ -86,7 +95,7 @@ void CWaterCannon::Update_OncePerFrame(int16 index)
 		}
 	}
 	
-	if ( ((index + CTimer::GetFrameCounter()) & 3) == 0 )
+	if(push)
 		PushPeds();
 	
 	// free if unused
@@ -231,7 +240,7 @@ void CWaterCannon::PushPeds(void)
 							
 							ped->bIsStanding = false;
 							
-							ped->ApplyMoveForce(0.0f, 0.0f, 2.0f * CTimer::GetTimeStep());
+							ped->ApplyMoveForce(0.0f, 0.0f, 2.0f * CTimer::GetDefaultTimeStep());
 							
 							ped->m_vecMoveSpeed.x = (0.6f * m_avecVelocity[j].x + ped->m_vecMoveSpeed.x) * 0.5f;
 							ped->m_vecMoveSpeed.y = (0.6f * m_avecVelocity[j].y + ped->m_vecMoveSpeed.y) * 0.5f;

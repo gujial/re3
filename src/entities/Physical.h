@@ -16,7 +16,7 @@ class CPhysical : public CEntity
 {
 public:
 	int32 m_audioEntityId;
-	float m_phys_unused1;
+	uint32 m_nLastPlayerPushInterval;
 	uint32 m_nLastTimeCollided;
 	CVector m_vecMoveSpeed;		// velocity
 	CVector m_vecTurnSpeed;		// angular velocity
@@ -34,8 +34,7 @@ public:
 	CEntryInfoList m_entryInfoList;
 	CPtrNode *m_movingListNode;
 
-	int8 m_phys_unused2;
-	uint8 m_nStaticFrames;
+	uint16 m_nStaticTicks;
 	uint8 m_nCollisionRecords;
 	CEntity *m_aCollisionRecords[PHYSICAL_MAX_COLLISIONRECORDS];
 
@@ -72,6 +71,8 @@ public:
 	void Remove(void);
 	CRect GetBoundRect(void);
 	void ProcessControl(void);
+	void UpdateSpeedAverages(void);
+	bool HasBeenStillLongEnough(void);
 	void ProcessShift(void);
 	void ProcessCollision(void);
 

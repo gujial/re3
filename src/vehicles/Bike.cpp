@@ -315,7 +315,7 @@ CBike::ProcessControl(void)
 
 		pHandling->Transmission.CalculateGearForSimpleCar(AutoPilot.m_fMaxTrafficSpeed/50.0f, m_nCurrentGear);
 
-		wheelRot = ProcessWheelRotation(WHEEL_STATE_NORMAL, GetForward(), m_vecMoveSpeed, 0.5f*wheelScale);
+		wheelRot = GetWheelSpeed(WHEEL_STATE_NORMAL, GetForward(), m_vecMoveSpeed, 0.5f*wheelScale) * CTimer::GetTimeStepFix();
 		for(i = 0; i < 2; i++)
 			m_aWheelRotation[i] += wheelRot;
 
@@ -472,27 +472,21 @@ CBike::ProcessControl(void)
 			distanceLimit = 0.005f;
 		}
 
-		m_vecMoveSpeedAvg = (m_vecMoveSpeedAvg + m_vecMoveSpeed)/2.0f;
-		m_vecTurnSpeedAvg = (m_vecTurnSpeedAvg + m_vecTurnSpeed)/2.0f;
+		UpdateSpeedAverages();
 
-		if(m_vecMoveSpeedAvg.MagnitudeSqr() <= sq(moveSpeedLimit*CTimer::GetTimeStep()) &&
-		   m_vecTurnSpeedAvg.MagnitudeSqr() <= sq(turnSpeedLimit*CTimer::GetTimeStep()) &&
-		   m_fDistanceTravelled < distanceLimit ||
+		if(m_vecMoveSpeedAvg.MagnitudeSqr() <= sq(moveSpeedLimit*CTimer::GetDefaultTimeStep()) &&
+		   m_vecTurnSpeedAvg.MagnitudeSqr() <= sq(turnSpeedLimit*CTimer::GetDefaultTimeStep()) &&
+		   m_fDistanceTravelled < distanceLimit * CTimer::GetTimeStepFix() ||
 		   makeStatic){
-			m_nStaticFrames++;
-
-			if(m_nStaticFrames > 10 || makeStatic)
+			if(HasBeenStillLongEnough() || makeStatic)
 				if(!CCarCtrl::MapCouldMoveInThisArea(GetPosition().x, GetPosition().y)){
-					if(!makeStatic || m_nStaticFrames > 10)
-						m_nStaticFrames = 10;
-
 					skipPhysics = true;
 
 					m_vecMoveSpeed = CVector(0.0f, 0.0f, 0.0f);
 					m_vecTurnSpeed = CVector(0.0f, 0.0f, 0.0f);
 				}
-		}else
-			m_nStaticFrames = 0;
+		}else if(CTimer::GetTimeStep() > 0.0f)
+			m_nStaticTicks = 0;
 	}
 
 	// Postpone
@@ -507,7 +501,7 @@ CBike::ProcessControl(void)
 
 	if(bRestingOnPhysical){
 		skipPhysics = false;
-		m_nStaticFrames = 0;
+		m_nStaticTicks = 0;
 	}
 
 	VehicleDamage();
@@ -807,8 +801,8 @@ CBike::ProcessControl(void)
 		}else if(m_fWheelAngle < DEGTORAD(20.0f))
 			m_fWheelAngle += DEGTORAD(1.5f)*CTimer::GetTimeStep();
 
-		static float fThrust;
-		static tWheelState WheelState[2];
+		float fThrust;
+		tWheelState WheelState[2] = {};
 		CVector initialMoveSpeed = m_vecMoveSpeed;
 		bool rearWheelsFirst = !!(pHandling->Flags & HANDLING_REARWHEEL_1ST);
 
@@ -862,8 +856,7 @@ CBike::ProcessControl(void)
 					WheelState[BIKEWHEEL_FRONT] = WHEEL_STATE_NORMAL;
 			}else{
 				// Wheel in the air
-				m_aWheelSpeed[BIKEWHEEL_FRONT] *= 0.95f;
-				m_aWheelRotation[BIKEWHEEL_FRONT] += m_aWheelSpeed[BIKEWHEEL_FRONT];
+				UpdateAirborneWheel(m_aWheelSpeed[BIKEWHEEL_FRONT], m_aWheelRotation[BIKEWHEEL_FRONT], false, 0.0f);
 			}
 		}
 
@@ -936,16 +929,8 @@ CBike::ProcessControl(void)
 			// Wheel in the air
 			if(bIsHandbrakeOn)
 				m_aWheelSpeed[BIKEWHEEL_REAR] = 0.0f;
-			else{
-				if(acceleration > 0.0f){
-					if(m_aWheelSpeed[BIKEWHEEL_REAR] < 2.0f)
-						m_aWheelSpeed[BIKEWHEEL_REAR] -= 0.2f;
-				}else{
-					if(m_aWheelSpeed[BIKEWHEEL_REAR] > -2.0f)
-						m_aWheelSpeed[BIKEWHEEL_REAR] += 0.1f;
-				}
-			}
-			m_aWheelRotation[BIKEWHEEL_REAR] += m_aWheelSpeed[BIKEWHEEL_REAR];
+			else
+				UpdateAirborneWheel(m_aWheelSpeed[BIKEWHEEL_REAR], m_aWheelRotation[BIKEWHEEL_REAR], true, acceleration);
 		}
 
 		if(m_doingBurnout && m_aWheelState[BIKEWHEEL_REAR] == WHEEL_STATE_SPINNING){
@@ -1006,8 +991,7 @@ CBike::ProcessControl(void)
 					WheelState[BIKEWHEEL_FRONT] = WHEEL_STATE_NORMAL;
 			}else{
 				// Wheel in the air
-				m_aWheelSpeed[BIKEWHEEL_FRONT] *= 0.95f;
-				m_aWheelRotation[BIKEWHEEL_FRONT] += m_aWheelSpeed[BIKEWHEEL_FRONT];
+				UpdateAirborneWheel(m_aWheelSpeed[BIKEWHEEL_FRONT], m_aWheelRotation[BIKEWHEEL_FRONT], false, 0.0f);
 			}
 		}
 
@@ -1576,8 +1560,8 @@ CBike::PreRender(void)
 			colModel->lines[BIKESUSP_F1].p0.z - m_aSuspensionSpringLength[BIKESUSP_F1]*springRatio - 0.5f*mi->m_wheelScale);
 		CVector contactSpeed = GetSpeed(contactPoint);
 		// Why is wheel state always normal?
-		m_aWheelSpeed[BIKEWHEEL_FRONT] = ProcessWheelRotation(WHEEL_STATE_NORMAL, frontWheelFwd, contactSpeed, 0.5f*mi->m_wheelScale);
-		m_aWheelRotation[BIKEWHEEL_FRONT] += m_aWheelSpeed[BIKEWHEEL_FRONT];
+		m_aWheelSpeed[BIKEWHEEL_FRONT] = GetWheelSpeed(WHEEL_STATE_NORMAL, frontWheelFwd, contactSpeed, 0.5f*mi->m_wheelScale);
+		m_aWheelRotation[BIKEWHEEL_FRONT] += m_aWheelSpeed[BIKEWHEEL_FRONT] * CTimer::GetTimeStepFix();
 	}
 	if(m_aWheelTimer[BIKESUSP_R1] > 0.0f || m_aWheelTimer[BIKESUSP_R2] > 0.0f){
 		float springRatio = Min(m_aSuspensionSpringRatioPrev[BIKESUSP_R1], m_aSuspensionSpringRatioPrev[BIKESUSP_R2]);
@@ -1585,8 +1569,8 @@ CBike::PreRender(void)
 			(colModel->lines[BIKESUSP_R1].p0.y - colModel->lines[BIKESUSP_R2].p0.y)/2.0f,
 			colModel->lines[BIKESUSP_R1].p0.z - m_aSuspensionSpringLength[BIKESUSP_R1]*springRatio - 0.5f*mi->m_wheelScale);
 		CVector contactSpeed = GetSpeed(contactPoint);
-		m_aWheelSpeed[BIKEWHEEL_REAR] = ProcessWheelRotation(m_aWheelState[BIKEWHEEL_REAR], rearWheelFwd, contactSpeed, 0.5f*mi->m_wheelScale);
-		m_aWheelRotation[BIKEWHEEL_REAR] += m_aWheelSpeed[BIKEWHEEL_REAR];
+		m_aWheelSpeed[BIKEWHEEL_REAR] = GetWheelSpeed(m_aWheelState[BIKEWHEEL_REAR], rearWheelFwd, contactSpeed, 0.5f*mi->m_wheelScale);
+		m_aWheelRotation[BIKEWHEEL_REAR] += m_aWheelSpeed[BIKEWHEEL_REAR] * CTimer::GetTimeStepFix();
 	}
 
 	// Front fork
@@ -1819,7 +1803,8 @@ CBike::ProcessControlInputs(uint8 pad)
 	else
 		bIsHandbrakeOn = !!CPad::GetPad(pad)->GetHandBrake();
 
-	// Steer left/right
+	// Preserve the 30 Hz steering response when the input is held.
+	const float inputBlend = 1.0f - Pow(1.0f - 0.2f * CTimer::GetDefaultTimeStep(), CTimer::GetTimeStepFix());
 #ifdef FIX_BUGS
 	if(CCamera::m_bUseMouse3rdPerson && !CVehicle::m_bDisableMouseSteering){
 		if(CPad::GetPad(pad)->GetMouseX() != 0.0f){
@@ -1829,15 +1814,13 @@ CBike::ProcessControlInputs(uint8 pad)
 				m_fSteerInput *= Pow(fMouseCentreMult, CTimer::GetTimeStep());
 		}else if(CPad::GetPad(pad)->GetSteeringLeftRight() || nLastControlInput != 2){
 			// mouse hasn't move, steer with pad like below
-			m_fSteerInput += (-CPad::GetPad(pad)->GetSteeringLeftRight()/128.0f - m_fSteerInput)*
-				0.2f*CTimer::GetTimeStep();
+			m_fSteerInput += (-CPad::GetPad(pad)->GetSteeringLeftRight()/128.0f - m_fSteerInput) * inputBlend;
 			nLastControlInput = 0;
 		}
 	}else
 #endif
 	{
-		m_fSteerInput += (-CPad::GetPad(pad)->GetSteeringLeftRight()/128.0f - m_fSteerInput)*
-			0.2f*CTimer::GetTimeStep();
+		m_fSteerInput += (-CPad::GetPad(pad)->GetSteeringLeftRight()/128.0f - m_fSteerInput) * inputBlend;
 		nLastControlInput = 0;
 	}
 	m_fSteerInput = Clamp(m_fSteerInput, -1.0f, 1.0f);
@@ -1849,7 +1832,7 @@ CBike::ProcessControlInputs(uint8 pad)
 	else
 #endif
 	updown = -CPad::GetPad(pad)->GetSteeringUpDown()/128.0f + CPad::GetPad(pad)->GetCarGunUpDown()/128.0f;
-	m_fLeanInput += (updown - m_fLeanInput)*0.2f*CTimer::GetTimeStep();
+	m_fLeanInput += (updown - m_fLeanInput) * inputBlend;
 	m_fLeanInput = Clamp(m_fLeanInput, -1.0f, 1.0f);
 
 	// Accelerate/Brake

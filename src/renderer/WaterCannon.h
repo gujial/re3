@@ -13,6 +13,7 @@ public:
 	
 	int32 m_nId;
 	int16 m_nCur;
+	uint16 m_nUpdateTicks;
 	uint32 m_nTimeCreated;
 	CVector m_avecPos[NUM_SEGMENTPOINTS];
 	CVector m_avecVelocity[NUM_SEGMENTPOINTS];

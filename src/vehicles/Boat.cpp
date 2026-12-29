@@ -91,7 +91,6 @@ CBoat::CBoat(int mi, uint8 owner) : CVehicle(owner)
 
 	bIsInWater = true;
 
-	m_phys_unused1 = 0.0f;
 	m_boat_unused2 = 0;
 	m_bIsAnchored = true;
 	m_fOrientation = INVALID_ORIENTATION;
@@ -132,7 +131,7 @@ CBoat::ProcessControl(void)
 	PruneWakeTrail();
 
 	if(bRenderScorched)
-		m_fBuoyancy *= 0.99f;
+		m_fBuoyancy *= Pow(0.99f, CTimer::GetTimeStepFix());
 
 #ifdef FIX_BUGS
 	if(FindPlayerPed() && FindPlayerPed()->m_pWanted->GetWantedLevel() > 0 && GetModelIndex() == MI_PREDATOR && pDriver && IsPolicePedModel(pDriver->GetModelIndex())) {
@@ -315,7 +314,9 @@ CBoat::ProcessControl(void)
 
 	CVector buoyanceImpulse(0.0f, 0.0f, 0.0f);
 	CVector buoyancePoint(0.0f, 0.0f, 0.0f);
-	if(mod_Buoyancy.ProcessBuoyancyBoat(this, pHandling->fBuoyancy, &buoyancePoint, &buoyanceImpulse, bSeparateTurnForce)){
+	if(mod_Buoyancy.ProcessBuoyancyBoat(this, m_fBuoyancy, &buoyancePoint, &buoyanceImpulse, bSeparateTurnForce)){
+		// The buoyancy impulse already includes dt. Keep the extra factor at its 30 Hz value.
+		const float referenceStep = CTimer::GetDefaultTimeStep();
 		// Process boat in water
 		if(0.1f * m_fMass * GRAVITY*CTimer::GetTimeStep() < buoyanceImpulse.z){
 			bBoatInWater = true;
@@ -350,11 +351,11 @@ CBoat::ProcessControl(void)
 			   GetForward().z < -0.5f && GetUp().z > -0.5f && m_vecMoveSpeed.z < -0.15f &&
 			   buoyanceImpulse.z > 0.01f*m_fMass * GRAVITY*CTimer::GetTimeStep() &&
 			   buoyanceImpulse.z < 0.4f*m_fMass * GRAVITY*CTimer::GetTimeStep()){
-				float turnImpulse = -0.00017f*GetForward().z*buoyanceImpulse.z * m_fMass*CTimer::GetTimeStep();
+				float turnImpulse = -0.00017f*GetForward().z*buoyanceImpulse.z * m_fMass * referenceStep;
 				ApplyTurnForce(turnImpulse*GetForward(), GetUp());
 				bBoatInWater = false;
-				//BUG? aren't we forgetting the timestep here?
-				float moveImpulse = -0.5f*DotProduct(m_vecMoveSpeed, GetForward()) * m_fMass;
+				const float drag = 1.0f - Pow(0.5f, CTimer::GetTimeStepFix());
+				float moveImpulse = -drag*DotProduct(m_vecMoveSpeed, GetForward()) * m_fMass;
 				ApplyMoveForce(moveImpulse*GetForward());
 				if(m_skimmerThingTimer == 0.0f)
 					m_skimmerThingTimer = CTimer::GetTimeInMilliseconds() + 300.0f;
@@ -363,7 +364,7 @@ CBoat::ProcessControl(void)
 			}
 
 		if(!onLand && bBoatInWater && GetUp().z > 0.0f){
-			float impulse = m_vecMoveSpeed.MagnitudeSqr()*pBoatHandling->fAqPlaneForce*buoyanceImpulse.z*CTimer::GetTimeStep()*0.5f;
+			float impulse = m_vecMoveSpeed.MagnitudeSqr()*pBoatHandling->fAqPlaneForce*buoyanceImpulse.z*referenceStep*0.5f;
 			if(GetModelIndex() == MI_SKIMMER)
 				impulse *= 1.0f + m_fGasPedal;
 			else if(m_fGasPedal > 0.05f)
@@ -485,7 +486,7 @@ CBoat::ProcessControl(void)
 				CVector right = CrossProduct(GetForward(), CVector(0.0f, 0.0f, 1.0f));
 				float rightSpeed = DotProduct(m_vecMoveSpeed, right);
 				float impulse = 0.1f*pHandling->fSuspensionBias * m_fMass * m_fVolumeUnderWater * rightSpeed * CTimer::GetTimeStep();
-				ApplyMoveForce(right - impulse * 0.3f * CVector(-right.y, right.x, 0.0f));
+				ApplyMoveForce(right * CTimer::GetTimeStepFix() - impulse * 0.3f * CVector(-right.y, right.x, 0.0f));
 			}
 
 			if(GetStatus() == STATUS_PLAYER && CPad::GetPad(0)->GetHandBrake()){
@@ -513,7 +514,7 @@ CBoat::ProcessControl(void)
 			float fz = Pow(pBoatHandling->vecTurnRes.z, CTimer::GetTimeStep());
 			m_vecTurnSpeed = Multiply3x3(m_vecTurnSpeed, GetMatrix());	// invert - to local space
 			// TODO: figure this out
-			float magic = 1.0f/(1000.0f * SQR(m_vecTurnSpeed.x) + 1.0f) * fx;
+			float magic = fx / Pow(1000.0f * SQR(m_vecTurnSpeed.x) + 1.0f, CTimer::GetTimeStepFix());
 			m_vecTurnSpeed.y *= fy;
 			m_vecTurnSpeed.z *= fz;
 			float forceUp = (magic - 1.0f) * m_vecTurnSpeed.x * m_fTurnMass;

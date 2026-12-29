@@ -1,4 +1,6 @@
 #include "common.h"
+#include <stdio.h>
+#include <stdlib.h>
 
 #include "World.h"
 #include "General.h"
@@ -43,7 +45,7 @@ CPhysical::CPhysical(void)
 	m_vecTurnSpeedAvg = CVector(0.0f, 0.0f, 0.0f);
 
 	m_movingListNode = nil;
-	m_nStaticFrames = 0;
+	m_nStaticTicks = 0;
 
 	m_nCollisionRecords = 0;
 	for(i = 0; i < 6; i++)
@@ -59,9 +61,8 @@ CPhysical::CPhysical(void)
 
 	bUsesCollision = true;
 	m_audioEntityId = -5;
-	m_phys_unused1 = 100.0f;
+	m_nLastPlayerPushInterval = uint32(-1);
 	m_vecCentreOfMass = CVector(0.0f, 0.0f, 0.0f);
-	m_phys_unused2 = 0;
 
 	bIsHeavy = false;
 	bAffectedByGravity = true;
@@ -350,6 +351,24 @@ CPhysical::ProcessEntityCollision(CEntity *ent, CColPoint *colpoints)
 }
 
 void
+CPhysical::UpdateSpeedAverages(void)
+{
+	const float blend = 1.0f - Pow(0.5f, CTimer::GetTimeStepFix());
+	m_vecMoveSpeedAvg += (m_vecMoveSpeed - m_vecMoveSpeedAvg) * blend;
+	m_vecTurnSpeedAvg += (m_vecTurnSpeed - m_vecTurnSpeedAvg) * blend;
+}
+
+bool
+CPhysical::HasBeenStillLongEnough(void)
+{
+	// Saturate so resting vehicles stay asleep on every subsequent update.
+	const uint32 threshold = 11 * CTimer::TICKS_PER_FRAME;
+	const uint32 elapsed = m_nStaticTicks + CTimer::GetTimeStepTicks();
+	m_nStaticTicks = Min(elapsed, threshold);
+	return m_nStaticTicks == threshold;
+}
+
+void
 CPhysical::ProcessControl(void)
 {
 	if(!IsPed())
@@ -371,14 +390,11 @@ CPhysical::ProcessControl(void)
 	if(!bIsStuck){
 		if(IsObject() ||
 		   IsPed() && !bPedPhysics){
-			m_vecMoveSpeedAvg = (m_vecMoveSpeedAvg + m_vecMoveSpeed)/2.0f;
-			m_vecTurnSpeedAvg = (m_vecTurnSpeedAvg + m_vecTurnSpeed)/2.0f;
-			float step = CTimer::GetTimeStep() * 0.003f;
+			UpdateSpeedAverages();
+			float step = CTimer::GetDefaultTimeStep() * 0.003f;
 			if(m_vecMoveSpeedAvg.MagnitudeSqr() < step*step &&
 			   m_vecTurnSpeedAvg.MagnitudeSqr() < step*step){
-				m_nStaticFrames++;
-				if(m_nStaticFrames > 10){
-					m_nStaticFrames = 10;
+				if(HasBeenStillLongEnough()){
 					SetIsStatic(true);
 					m_vecMoveSpeed = CVector(0.0f, 0.0f, 0.0f);
 					m_vecTurnSpeed = CVector(0.0f, 0.0f, 0.0f);
@@ -387,7 +403,7 @@ CPhysical::ProcessControl(void)
 					return;
 				}
 			}else 
-				m_nStaticFrames = 0;
+				m_nStaticTicks = 0;
 		}
 	}
 	ApplyGravity();
@@ -572,8 +588,91 @@ CPhysical::ApplyAirResistance(void)
 	}else if(GetStatus() != STATUS_GHOST){ 
 		float f = Pow(1.0f/Abs(1.0f + m_fAirResistance*0.5f*m_vecMoveSpeed.MagnitudeSqr()), CTimer::GetTimeStep());
 		m_vecMoveSpeed *= f;
-		m_vecTurnSpeed *= 0.99f;
+		m_vecTurnSpeed *= Pow(0.99f, CTimer::GetTimeStepFix());
 	}
+}
+
+// Optional single-vehicle trace for comparing the same push at different FPS.
+static void
+TracePlayerPush(CPhysical *vehicle, const CVector &force, bool blockedShift)
+{
+	static const bool enabled = getenv("REVC_PUSH_DEBUG") != nil;
+	if(!enabled)
+		return;
+
+	static CPhysical *tracked;
+	static CVector start;
+	static uint32 since, last, pushes, blocked;
+	static float total;
+	const uint32 now = CTimer::GetTimeInMilliseconds();
+	if(tracked != vehicle || now - last > 500){
+		tracked = vehicle;
+		start = vehicle->GetPosition();
+		since = now;
+		total = 0.0f;
+		pushes = blocked = 0;
+	}
+	last = now;
+	if(now - since >= 1000){
+		fprintf(stderr, "[push] ms=%u impulses=%u total=%.4f blocked_shifts=%u displacement=%.4f\n",
+		        now - since, pushes, double(total), blocked, double((vehicle->GetPosition() - start).Magnitude()));
+		start = vehicle->GetPosition();
+		since = now;
+		total = 0.0f;
+		pushes = blocked = 0;
+	}
+	if(blockedShift)
+		blocked++;
+	else if(!force.IsZero()){
+		total += force.Magnitude();
+		pushes++;
+	}
+}
+
+static bool
+IsPlayerPushing(CPhysical *ped, CPhysical *vehicle, const CVector &towardVehicle)
+{
+	if(!vehicle->IsVehicle() || !ped->IsPed() || !ped->bPedPhysics)
+		return false;
+	CPed *player = (CPed*)ped;
+	if(!player->IsPlayer() || !(player->bIsStanding || player->bWasStanding) ||
+	   player->bIsInTheAir || player->m_nPedState == PED_JUMP ||
+	   player->m_pCurrentPhysSurface == vehicle)
+		return false;
+	return player->m_moved.x * towardVehicle.x + player->m_moved.y * towardVehicle.y > 0.0f;
+}
+
+static float
+VehicleMassFactor(CPhysical *vehicle)
+{
+	return 1.0f / (Max(vehicle->m_fMass - 2000.0f, 0.0f) / 5000.0f + 1.0f);
+}
+
+// UpdatePosition restores walking speed each frame. The solver can then
+// revisit the same contact several times, even in the opposite body order.
+static float
+PlayerPushScale(CPhysical *vehicle, float pedSpeed, float vehicleSpeed)
+{
+	if(pedSpeed <= 0.0f || pedSpeed <= vehicleSpeed)
+		return 1.0f;
+
+	// Measure from the first contact, in 1/30 ms units. Keep the remainder
+	// between pushes, but never bank extra pushes while out of contact.
+	// Allow for the game clock truncating 33.33 and 66.67 ms to whole ms.
+	const uint32 now = CTimer::GetTimeInMilliseconds() * 30u;
+	uint32 &last = vehicle->m_nLastPlayerPushInterval;
+	const uint32 elapsed = now - last;
+	if(CTimer::GetTimeStepTicks() && (last == uint32(-1) || elapsed >= 1000u)){
+		if(last == uint32(-1) || elapsed >= 2000u)
+			last = now - 20u;
+		else
+			last += 1000u;
+		return 1.0f;
+	}
+
+	// Only an approaching vehicle contributes an independent closing speed.
+	// Animation velocity can differ from the actual normal speed of the ped.
+	return vehicleSpeed < 0.0f ? -vehicleSpeed / (pedSpeed - vehicleSpeed) : 0.0f;
 }
 
 bool
@@ -599,7 +698,7 @@ CPhysical::ApplyCollision(CPhysical *B, CColPoint &colpoint, float &impulseA, fl
 	if(A->bPedPhysics){
 		if(A->IsPed() && ((CPed*)A)->IsPlayer() && B->IsVehicle() &&
 		   (B->GetStatus() == STATUS_ABANDONED || B->GetStatus() == STATUS_WRECKED || A->bHasHitWall))
-			massFactorB = 1.0f/(Max(B->m_fMass - 2000.0f, 0.0f)/5000.0f + 1.0f);
+			massFactorB = VehicleMassFactor(B);
 		else
 			massFactorB = 10.0f;
 
@@ -784,6 +883,12 @@ CPhysical::ApplyCollision(CPhysical *B, CColPoint &colpoint, float &impulseA, fl
 				A->ApplyMoveForce(fA);
 			}
 			if(!B->bInfiniteMass && !ispedcontactB){
+				if(IsPlayerPushing(A, B, -colpoint.normal)){
+					const float scale = PlayerPushScale(B, -speedA, -speedB);
+					impulseB *= scale;
+					fB *= scale;
+					TracePlayerPush(B, fB, false);
+				}
 				B->ApplyMoveForce(fB);
 				B->ApplyTurnForce(fB, pointposB);
 			}
@@ -793,6 +898,13 @@ CPhysical::ApplyCollision(CPhysical *B, CColPoint &colpoint, float &impulseA, fl
 		CVector pointposA = colpoint.point - A->GetPosition();
 		speedA = DotProduct(A->GetSpeed(pointposA), colpoint.normal);
 		speedB = DotProduct(B->m_vecMoveSpeed, colpoint.normal);
+
+		// Match the ped-first branch for an active push, without making
+		// a moving vehicle lighter when it strikes a pedestrian.
+		const bool pushing = IsPlayerPushing(B, A, colpoint.normal) && speedB > 0.0f;
+		if(pushing && speedA >= 0.0f &&
+		   (A->GetStatus() == STATUS_ABANDONED || A->GetStatus() == STATUS_WRECKED || B->bHasHitWall))
+			massFactorA = VehicleMassFactor(A);
 
 		float mA = A->GetMassTweak(pointposA, colpoint.normal, massFactorA);
 		float mB = B->m_fMass*massFactorB;
@@ -812,6 +924,12 @@ CPhysical::ApplyCollision(CPhysical *B, CColPoint &colpoint, float &impulseA, fl
 			CVector fB = colpoint.normal*(-impulseB/massFactorB);
 			if(!A->bInfiniteMass && !ispedcontactA){
 				if(fA.z < 0.0f) fA.z = 0.0f;
+				if(pushing){
+					const float scale = PlayerPushScale(A, speedB, speedA);
+					impulseA *= scale;
+					fA *= scale;
+					TracePlayerPush(A, fA, false);
+				}
 				A->ApplyMoveForce(fA);
 				A->ApplyTurnForce(fA, pointposA);
 			}
@@ -1351,6 +1469,16 @@ CPhysical::ProcessShiftSectorList(CPtrList *lists)
 			for(j = 1; j < numCollisions; j++)
 				if (colpoints[j].GetDepth() > colpoints[mostColliding].GetDepth())
 					mostColliding = j;
+
+			// Resolve penetration on the walking player's side. Translating
+			// a parked car here bypasses both the impulse limit and its brakes.
+			const CVector &normal = colpoints[mostColliding].GetNormal();
+			if(A->IsVehicle() && (A->GetStatus() == STATUS_ABANDONED || A->GetStatus() == STATUS_WRECKED) &&
+			   !((CVehicle*)A)->IsBoat() && IsPlayerPushing(B, A, normal) &&
+			   DotProduct(A->m_vecMoveSpeed, normal) >= 0.0f){
+				TracePlayerPush(A, CVector(0.0f, 0.0f, 0.0f), true);
+				continue;
+			}
 
 			if(CWorld::bSecondShift)
 				for(j = 0; j < numCollisions; j++)
